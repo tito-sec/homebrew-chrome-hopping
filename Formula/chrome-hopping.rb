@@ -1,83 +1,87 @@
 class ChromeHopping < Formula
   desc "macOS menu bar app for instant Chrome profile switching"
-  homepage "https://amirtito.com/chrome_hopping/"
-  url "https://github.com/tito-sec/chrome_hopping/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "337bc3c2de8314758c70686c3aab2dceb0e280248101affc3ed8239418255a5e"
+  homepage "https://github.com/tito-sec/chrome_hopping"
+  url "https://github.com/tito-sec/chrome_hopping/archive/refs/tags/v2.0.0.tar.gz"
+  sha256 "31b8fde00e735563b613bb341fc2b4609fcbaa7186a48e6ccb7e0c2b54e9a448"
   license "PolyForm-Noncommercial-1.0.0"
+  head "https://github.com/tito-sec/chrome_hopping.git", branch: "main"
 
-  depends_on "python@3.12"
-  depends_on :macos
+  # Built from source on the user's Mac: the app is never "downloaded", so it gets no
+  # quarantine flag and needs no Apple notarization. Swift comes with the free Command Line
+  # Tools, which Homebrew already requires — no need for the full Xcode app.
+  depends_on macos: :monterey
 
   def install
-    venv = libexec/"venv"
-    system "python3.12", "-m", "venv", venv
-    system "#{venv}/bin/pip", "install", "rumps", "pyobjc", "--quiet"
-
-    (libexec/"app").mkpath
-    cp "switcher.py", libexec/"app/switcher.py"
+    # Signed ad-hoc here: Homebrew's sandbox (and its temporary HOME) can't reach the login
+    # keychain, during install or post-install. `chrome-hopping --sign` re-signs it afterwards.
+    with_env(CH_ADHOC_SIGN: "1") do
+      system "./scripts/build-app.sh", buildpath/"out", version.to_s
+    end
+    prefix.install buildpath/"out/Chrome Hopping.app"
+    libexec.install "scripts/sign-app.sh"
 
     (bin/"chrome-hopping").write <<~SH
       #!/bin/bash
-      PLIST="$HOME/Library/LaunchAgents/com.chrome-hopping.plist"
-      INSTALL_DIR="$HOME/.chrome-hopping"
-
-      # First-run: register as login item
-      if [ ! -f "$PLIST" ]; then
-        mkdir -p "$INSTALL_DIR" "$HOME/Library/LaunchAgents"
-        cat > "$PLIST" << EOF
-      <?xml version="1.0" encoding="UTF-8"?>
-      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-        "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-      <plist version="1.0">
-      <dict>
-        <key>Label</key>
-        <string>com.chrome-hopping</string>
-        <key>ProgramArguments</key>
-        <array>
-          <string>#{bin}/chrome-hopping</string>
-        </array>
-        <key>RunAtLoad</key>
-        <true/>
-        <key>KeepAlive</key>
-        <false/>
-        <key>StandardErrorPath</key>
-        <string>$INSTALL_DIR/error.log</string>
-        <key>StandardOutPath</key>
-        <string>$INSTALL_DIR/output.log</string>
-      </dict>
-      </plist>
-      EOF
-        launchctl load "$PLIST" 2>/dev/null
-      fi
-
-      exec "#{venv}/bin/python" "#{libexec}/app/switcher.py" "$@"
+      APP="#{opt_prefix}/Chrome Hopping.app"
+      case "$1" in
+        --diagnose)
+          exec "$APP/Contents/MacOS/ChromeHopping" --diagnose ;;
+        --sign)
+          # Re-sign with the stable local certificate (created on first use) so macOS
+          # permissions survive upgrades, then restart the app if it's running.
+          "#{opt_libexec}/sign-app.sh" "$APP" || exit 1
+          if pgrep -xq ChromeHopping; then
+            pkill -x ChromeHopping; sleep 1; open "$APP"
+          fi
+          exit 0 ;;
+      esac
+      exec open "$APP"
     SH
+  end
+
+  # `brew services start chrome-hopping` starts it now and at every login.
+  # opt_prefix stays the same across upgrades, so login keeps working after `brew upgrade`.
+  service do
+    run [opt_prefix/"Chrome Hopping.app/Contents/MacOS/ChromeHopping"]
+    keep_alive false
+    log_path var/"log/chrome-hopping.log"
+    error_log_path var/"log/chrome-hopping.log"
   end
 
   def caveats
     <<~EOS
-      ✅ Installed! One more step — run this to start Chrome Hopping:
+      Start Chrome Hopping now and at every login:
+        brew services start chrome-hopping
 
-        chrome-hopping &
+      The ⇄ icon appears in your menu bar.
 
-      The ⇄ icon will appear in your menu bar.
-      It will launch automatically every time you log in.
+      Recommended — run now and after every `brew upgrade`:
+        chrome-hopping --sign
+      This signs the app with a free local certificate (created in your login keychain
+      the first time), so macOS permissions survive upgrades. Its key can't be exported,
+      and macOS asks for your password each time it's used — click "Allow", never
+      "Always Allow". Without it, you'll need to re-grant both permissions below after
+      every upgrade.
 
-      On first use, macOS will ask for two permissions:
+      Chrome Hopping needs two permissions (System Settings → Privacy & Security):
         • Accessibility    — to bring Chrome windows to the front
-        • Full Disk Access — to read your Chrome profile list
-      Grant both in System Settings → Privacy & Security.
+        • Full Disk Access — to read Chrome's profile list
+      Add "#{opt_prefix}/Chrome Hopping.app" with the + button in each list
+      (in the file picker press ⌘⇧G and paste the path).
 
-      To uninstall:
-        launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.chrome-hopping.plist 2>/dev/null; true
-        brew uninstall chrome-hopping
-        rm -rf ~/.chrome-hopping ~/.chrome-hopping-custom-names.json \\
-               ~/.chrome-hopping-usage.json \\
-               ~/Library/LaunchAgents/com.chrome-hopping.plist
+      Upgrading from v1 (Python)? Remove the old login item:
+        launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.chrome-hopping.plist 2>/dev/null
+        rm -f ~/Library/LaunchAgents/com.chrome-hopping.plist
+        rm -rf ~/.chrome-hopping/venv ~/.chrome-hopping/*.py ~/.chrome-hopping/__pycache__
+      Your renamed profiles and usage history are kept.
+
+      Troubleshooting:
+        chrome-hopping --diagnose
     EOS
   end
 
   test do
-    assert_predicate bin/"chrome-hopping", :exist?
+    assert_predicate prefix/"Chrome Hopping.app/Contents/MacOS/ChromeHopping", :executable?
+    system "codesign", "--verify", prefix/"Chrome Hopping.app"
   end
 end
