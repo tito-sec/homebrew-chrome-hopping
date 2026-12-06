@@ -1,6 +1,6 @@
 class ChromeHopping < Formula
   desc "macOS menu bar app for instant Chrome profile switching"
-  homepage "https://github.com/tito-sec/chrome_hopping"
+  homepage "https://www.amirtito.com/vibe/chrome_hopping/"
   url "https://github.com/tito-sec/chrome_hopping/archive/refs/tags/v2.0.0.tar.gz"
   sha256 "31b8fde00e735563b613bb341fc2b4609fcbaa7186a48e6ccb7e0c2b54e9a448"
   license "PolyForm-Noncommercial-1.0.0"
